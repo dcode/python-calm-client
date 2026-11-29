@@ -8,15 +8,17 @@ Inspired by ``google.oauth2.credentials.Credentials``.
 
 from __future__ import annotations
 
-import json
 import time
-import typing
 import uuid
+from typing import TYPE_CHECKING
 
-import aiohttp
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .exceptions import CalmAuthError, CalmConnectionError
+from .exceptions import CalmAuthError
+from .transport import request_token
+
+if TYPE_CHECKING:
+    import aiohttp
 
 
 class Credentials(BaseModel):
@@ -91,33 +93,21 @@ class Credentials(BaseModel):
 
         Raises:
             CalmAuthError: If there is no refresh token or Auth0 rejects it.
-            CalmConnectionError: If Auth0 cannot be reached.
+            CalmRateLimitError: If Auth0 rate-limits the refresh (HTTP 429).
+            CalmAPIError: If Auth0 answers with another unexpected HTTP status.
+            CalmConnectionError: If Auth0 cannot be reached or sends a body that is not a JSON object.
         """
         if not self.refresh_token:
             raise CalmAuthError("Cannot refresh: no refresh_token available. Please login again.")
 
-        from .constants import AUTH0_CLIENT_ID, AUTH0_TOKEN_URL
+        from .constants import AUTH0_CLIENT_ID
 
         payload = {
             "grant_type": "refresh_token",
             "client_id": AUTH0_CLIENT_ID,
             "refresh_token": self.refresh_token,
         }
-        headers = {"Content-Type": "application/json"}
-        if user_agent is not None:
-            headers["User-Agent"] = user_agent
-
-        try:
-            async with session.post(AUTH0_TOKEN_URL, json=payload, headers=headers) as response:
-                status = response.status
-                text = await response.text()
-        except (aiohttp.ClientError, TimeoutError) as e:
-            raise CalmConnectionError(f"Network error during token refresh: {e}") from e
-
-        if status != 200:
-            raise CalmAuthError(f"Token refresh failed: {_auth0_error(text)}")
-
-        data = _json_object(text)
+        data = await request_token(session, payload, operation="Token refresh", user_agent=user_agent)
         new_token = data.get("access_token")
         if not new_token:
             raise CalmAuthError("Refresh response missing access_token.")
@@ -152,20 +142,3 @@ class Credentials(BaseModel):
         status = "valid" if self.valid else "expired"
         refresh = "yes" if self.can_refresh else "no"
         return f"<Credentials status={status} refresh={refresh}>"
-
-
-def _json_object(text: str) -> dict[str, typing.Any]:
-    """Parse a JSON object body, or return an empty dict when it is not one."""
-    try:
-        data = json.loads(text)
-    except ValueError:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
-def _auth0_error(text: str) -> str:
-    """Return the description from an Auth0 error body, or the start of the raw body."""
-    err = _json_object(text)
-    if err:
-        return str(err.get("error_description", err.get("error", "Unknown error")))
-    return text[:200]

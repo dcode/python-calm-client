@@ -10,7 +10,7 @@ from yarl import URL
 
 from calm_client.auth import AuthStrategy, auth_for
 from calm_client.constants import DEFAULT_USER_AGENT
-from calm_client.credentials import Credentials, _auth0_error, _json_object
+from calm_client.credentials import Credentials
 from calm_client.exceptions import (
     CalmAPIError,
     CalmAuthError,
@@ -32,6 +32,7 @@ from calm_client.models import (
     SearchItem,
     SearchResponse,
 )
+from calm_client.transport import request_token, retry_after
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -168,7 +169,9 @@ class CalmClient:
 
         Raises:
             CalmAuthError: If Auth0 rejects the credentials or ROPC is disabled.
-            CalmConnectionError: If Auth0 cannot be reached.
+            CalmRateLimitError: If Auth0 rate-limits the login (HTTP 429).
+            CalmAPIError: If Auth0 answers with another unexpected HTTP status.
+            CalmConnectionError: If Auth0 cannot be reached or sends a body that is not a JSON object.
         """
         from .constants import (
             AUTH0_AUDIENCE,
@@ -176,7 +179,6 @@ class CalmClient:
             AUTH0_CONNECTION,
             AUTH0_GRANT_TYPE,
             AUTH0_SCOPE,
-            AUTH0_TOKEN_URL,
         )
 
         payload = {
@@ -188,42 +190,7 @@ class CalmClient:
             "audience": AUTH0_AUDIENCE,
             "scope": AUTH0_SCOPE,
         }
-        logger.debug(
-            "login()|http_request",
-            method="POST",
-            url=AUTH0_TOKEN_URL,
-            body=payload,
-        )
-        try:
-            async with self.session.post(
-                AUTH0_TOKEN_URL,
-                json=payload,
-                headers=self._headers({"Content-Type": "application/json"}),
-            ) as response:
-                status = response.status
-                text = await response.text()
-        except (aiohttp.ClientError, TimeoutError) as e:
-            raise CalmConnectionError(f"Network error during login: {e}") from e
-
-        logger.debug(
-            "login()|http_response",
-            method="POST",
-            url=AUTH0_TOKEN_URL,
-            status=status,
-            body=text[:200],
-        )
-
-        if status != 200:
-            logger.error(
-                "login()|http_response",
-                method="POST",
-                url=AUTH0_TOKEN_URL,
-                status=status,
-                body=text[:200],
-            )
-            raise CalmAuthError(f"Auth0 login failed: {_auth0_error(text)}")
-
-        data = _json_object(text)
+        data = await request_token(self.session, payload, operation="Auth0 login", user_agent=self._user_agent)
         if "access_token" not in data:
             raise CalmAuthError("Auth0 response did not contain an access_token.")
 
@@ -370,7 +337,7 @@ class CalmClient:
             logger.debug("http_transport_error", method=method, url=url, error=repr(e))
             raise CalmConnectionError(f"Network error on {method} {endpoint}: {e!r}") from e
 
-        logger.debug("http_response", method=method, url=url, status=status, body=text[:200])
+        logger.debug("http_response", method=method, url=url, status=status)
 
         if status >= 400:
             message = f"API Error: HTTP {status} on {method} {endpoint}"
@@ -379,13 +346,13 @@ class CalmClient:
             if status == 404:
                 raise CalmNotFoundError(message, status=status)
             if status == 429:
-                raise CalmRateLimitError(message, retry_after=_retry_after(response_headers))
+                raise CalmRateLimitError(message, retry_after=retry_after(response_headers))
             raise CalmAPIError(message, status=status)
 
         try:
             return json.loads(text)
         except ValueError as e:
-            raise CalmConnectionError(f"Invalid JSON from {method} {endpoint}: {text[:200]!r}", status=status) from e
+            raise CalmConnectionError(f"Invalid JSON from {method} {endpoint}", status=status) from e
 
     async def get_feed(self, category: str) -> Feed:
         """Fetch a category feed (sleep, meditate, music, wisdom)."""
@@ -600,11 +567,3 @@ class CalmClient:
     ) -> None:
         """Exit the async context manager and close the client."""
         await self.close()
-
-
-def _retry_after(headers: Mapping[str, str]) -> float | None:
-    """Return the ``Retry-After`` wait in seconds, or None when absent or not a number."""
-    try:
-        return max(0.0, float(headers["Retry-After"]))
-    except (KeyError, ValueError):
-        return None
