@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any
 import aiohttp
 import pytest
 
-from calm_client import CalmAPIError, CalmAuthError, CalmConnectionError
+from calm_client import CalmAPIError, CalmAuthError, CalmConnectionError, CalmRateLimitError
 from calm_client.credentials import Credentials
 
 if TYPE_CHECKING:
@@ -110,7 +110,7 @@ async def test_refresh_network_error(http_mock: HttpMock, error: Exception) -> N
             "invalid refresh token",
         ),
         ({"status": 400, "payload": {"error": "invalid_grant"}}, "invalid_grant"),
-        ({"status": 502, "body": "Bad gateway"}, "Bad gateway"),
+        ({"status": 403, "body": "Forbidden"}, "HTTP 403"),
     ],
 )
 async def test_refresh_failure_messages(http_mock: HttpMock, response: dict[str, Any], message: str) -> None:
@@ -121,7 +121,32 @@ async def test_refresh_failure_messages(http_mock: HttpMock, response: dict[str,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("response", [{"payload": {}}, {"body": "not json"}, {"payload": ["a list"]}])
+@pytest.mark.parametrize("status", [429, 503])
+async def test_refresh_service_error_preserves_tokens(http_mock: HttpMock, status: int) -> None:
+    http_mock.post(TOKEN_URL, status=status, headers={"Retry-After": "10"})
+    creds = Credentials(token="original", refresh_token="refresh")
+    async with aiohttp.ClientSession() as session:
+        with pytest.raises(CalmAPIError, match=f"HTTP {status}") as caught:
+            await creds.refresh(session)
+    assert caught.value.status == status
+    if status == 429:
+        assert isinstance(caught.value, CalmRateLimitError)
+        assert caught.value.retry_after == 10
+    assert creds.token == "original"
+    assert creds.refresh_token == "refresh"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["not json", '["a list"]'])
+async def test_refresh_malformed_success_response(http_mock: HttpMock, body: str) -> None:
+    http_mock.post(TOKEN_URL, status=200, body=body)
+    async with aiohttp.ClientSession() as session:
+        with pytest.raises(CalmConnectionError, match="Invalid JSON"):
+            await Credentials(token="t", refresh_token="r").refresh(session)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("response", [{"payload": {}}, {"payload": {"access_token": ""}}])
 async def test_refresh_response_without_access_token(http_mock: HttpMock, response: dict[str, Any]) -> None:
     http_mock.post(TOKEN_URL, status=200, **response)
     async with aiohttp.ClientSession() as session:
