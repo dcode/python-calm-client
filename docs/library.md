@@ -151,9 +151,9 @@ as `aiohttp` errors.
 
 | Exception             | Raised when                                                                    |
 | --------------------- | ------------------------------------------------------------------------------ |
-| `CalmAuthError`       | Calm answers 401, or Auth0 rejects a login or token refresh                    |
+| `CalmAuthError`       | Calm answers 401, or Auth0 rejects a login or token refresh (400, 401, 403)    |
 | `CalmNotFoundError`   | Calm answers 404, or a guide is not in the program Calm names for it           |
-| `CalmRateLimitError`  | Calm answers 429; `retry_after` holds the wait in seconds, if numeric          |
+| `CalmRateLimitError`  | Calm or Auth0 answers 429; `retry_after` holds the wait in seconds, if numeric |
 | `CalmConnectionError` | Calm cannot be reached: connection errors, timeouts, broken or non-JSON bodies |
 | `CalmAPIError`        | Any other HTTP error; the base of the three above                              |
 
