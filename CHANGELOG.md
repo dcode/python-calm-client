@@ -48,6 +48,15 @@ This release breaks the constructor and `Credentials.refresh()`, so it should sh
     [#22](https://github.com/dcode/python-calm-client/pull/22) handled the token led us
     to this.
 
+### Fixed
+
+- Login and token refresh raise `CalmAuthError` for a rejection (HTTP 400, 401 or 403, or
+    a response with no access token) instead of for every failure. HTTP 429 raises
+    `CalmRateLimitError` with a numeric `Retry-After`, other statuses raise `CalmAPIError`,
+    and a 200 without a JSON object raises `CalmConnectionError`.
+- Response bodies are left out of logs and error messages, so signed stream URLs and tokens
+    don't end up in them.
+
 ## [0.4.1] — 2026-10-24
 
 ### Added

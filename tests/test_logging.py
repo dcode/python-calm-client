@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from calm_client import CalmClient
+from calm_client import CalmAPIError, CalmClient
 from calm_client.logging import REDACTED, redact_sensitive
 
 if TYPE_CHECKING:
@@ -52,6 +52,31 @@ async def test_library_logs_via_stdlib_without_secrets(
     assert "secret-token" not in text
     # nothing is printed by the library itself
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [200, 503])
+async def test_api_response_bodies_stay_out_of_logs(
+    http_mock: HttpMock, caplog: pytest.LogCaptureFixture, status: int
+) -> None:
+    stream_url = "https://example.com/signed-audio.mp4"
+    http_mock.get(
+        "https://www.calm.com/webapi/authproxy/packs/feeds/sleep",
+        status=status,
+        payload={"feed": {}, "assets": [{"url": stream_url}]},
+    )
+    caplog.set_level(logging.DEBUG, logger="calm_client")
+
+    async with CalmClient("token") as client:
+        if status == 200:
+            await client.get_feed("sleep")
+        else:
+            with pytest.raises(CalmAPIError, match="503"):
+                await client.get_feed("sleep")
+
+    records = [record.getMessage() for record in caplog.records if record.name == "calm_client"]
+    assert any("http_response" in message for message in records)
+    assert all(stream_url not in message for message in records)
 
 
 @pytest.fixture

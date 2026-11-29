@@ -198,17 +198,26 @@ def test_resolve_image_url() -> None:
 
 @pytest.mark.asyncio
 async def test_login_network_error(http_mock: HttpMock) -> None:
-    http_mock.post("https://oneid.calm.com/oauth/token", exception=aiohttp.ClientConnectionError("down"))
+    http_mock.post("https://oneid.calm.com/oauth/token", exception=TimeoutError())
     async with CalmClient() as client:
         with pytest.raises(CalmConnectionError, match="Network error"):
             await client.login("user@example.com", "password")
 
 
 @pytest.mark.asyncio
-async def test_login_failure_non_json(http_mock: HttpMock) -> None:
+async def test_login_service_unavailable(http_mock: HttpMock) -> None:
     http_mock.post("https://oneid.calm.com/oauth/token", status=503, body="maintenance")
     async with CalmClient() as client:
-        with pytest.raises(CalmAuthError, match="maintenance"):
+        with pytest.raises(CalmAPIError, match="HTTP 503"):
+            await client.login("user@example.com", "password")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", ["bad response", '["a list"]'])
+async def test_login_malformed_success_response(http_mock: HttpMock, body: str) -> None:
+    http_mock.post("https://oneid.calm.com/oauth/token", status=200, body=body)
+    async with CalmClient() as client:
+        with pytest.raises(CalmConnectionError, match="Invalid JSON"):
             await client.login("user@example.com", "password")
 
 
@@ -607,6 +616,7 @@ async def test_non_json_body_raises_connection_error(http_mock: HttpMock) -> Non
         with pytest.raises(CalmConnectionError, match="Invalid JSON") as excinfo:
             await client.get_feed("sleep")
     assert excinfo.value.status == 200
+    assert "captive portal" not in str(excinfo.value)
 
 
 @pytest.mark.asyncio
