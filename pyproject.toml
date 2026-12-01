@@ -17,7 +17,7 @@ classifiers = [
   "Typing :: Typed",
 ]
 # Library only: the CLI/TUI and audio playback are optional extras.
-dependencies = ["aiohttp>=3.10", "pydantic"]
+dependencies = ["aiohttp>=3.10", "pydantic", "yarl"]
 
 description     = "Async Python client for Calm.com internal API"
 dynamic         = ["version"]

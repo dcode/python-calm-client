@@ -6,6 +6,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
+from yarl import URL
 
 from calm_client.auth import AuthStrategy, auth_for
 from calm_client.constants import DEFAULT_USER_AGENT
@@ -52,6 +53,11 @@ DEFAULT_CATEGORIES: list[tuple[str, str, str]] = [
 
 # Timeout for the session calm-client opens itself; a caller's session keeps its own.
 DEFAULT_TIMEOUT = aiohttp.ClientTimeout(total=30)
+
+_REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECTS = 10
+# Never sent to another origin, along with every ``x-*`` header (``x-session-token`` is a credential).
+_CREDENTIAL_HEADERS = ("Authorization", "Cookie", "Proxy-Authorization")
 
 
 class CalmClient:
@@ -271,8 +277,63 @@ class CalmClient:
             await self._credentials.refresh(self.session, user_agent=self._user_agent)
             self._auth = auth_for(self._credentials)
 
+    async def _send(
+        self, method: str, url: str, headers: dict[str, Any], **kwargs: Any
+    ) -> tuple[int, str, Mapping[str, str]]:
+        """Send a request and return the status, body and headers of the final response.
+
+        Redirects are followed here rather than by aiohttp, which drops ``Authorization``
+        and ``Cookie`` on the way to another origin but forwards custom headers.
+
+        Raises:
+            CalmConnectionError: On too many redirects, or a ``Location`` that is not a URL.
+        """
+        target = URL(url)
+        for _ in range(_MAX_REDIRECTS + 1):
+            async with self.session.request(
+                method, target, headers=headers, allow_redirects=False, **kwargs
+            ) as response:
+                status = response.status
+                location = response.headers.get("Location")
+                if status not in _REDIRECT_STATUSES or location is None:
+                    return status, await response.text(), response.headers
+
+            try:
+                next_url = target.join(URL(location))
+                cross_origin = next_url.origin() != target.origin()
+            except ValueError as e:
+                raise CalmConnectionError(f"Invalid redirect from {method} {target.path}", status=status) from e
+
+            logger.debug("http_redirect", status=status, host=next_url.host, cross_origin=cross_origin)
+            # the Location carries its own query
+            kwargs.pop("params", None)
+            if (status == 303 and method != "HEAD") or (status in (301, 302) and method == "POST"):
+                method = "GET"
+                kwargs.pop("json", None)
+                kwargs.pop("data", None)
+            if cross_origin:
+                headers = self._without_credentials(headers)
+                kwargs.pop("cookies", None)
+            target = next_url
+
+        raise CalmConnectionError(f"Too many redirects from {url}")
+
+    def _without_credentials(self, headers: Mapping[str, Any]) -> dict[str, Any]:
+        """Copy ``headers`` without the credential and ``x-*`` headers."""
+        blocked = {name.lower() for name in _CREDENTIAL_HEADERS}
+        kept = {
+            name: value
+            for name, value in headers.items()
+            if name.lower() not in blocked and not name.lower().startswith("x-")
+        }
+        # aiohttp merges a session's default headers into every request; blank any credential there
+        kept.update({name: "" for name in _CREDENTIAL_HEADERS if name in self.session.headers})
+        return kept
+
     async def _request(self, method: str, endpoint: str, **kwargs: Any) -> Any:
         """Send an authenticated request to the web proxy and return its JSON body.
+
+        A redirect to another origin is followed without the credentials or ``x-*`` headers.
 
         Raises:
             CalmAuthError: On HTTP 401, or when the token refresh is rejected.
@@ -304,10 +365,7 @@ class CalmClient:
             body=kwargs.get("json") or kwargs.get("data"),
         )
         try:
-            async with self.session.request(method, url, headers=headers, **kwargs) as response:
-                status = response.status
-                text = await response.text()
-                retry_after = _retry_after(response.headers)
+            status, text, response_headers = await self._send(method, url, headers, **kwargs)
         except (aiohttp.ClientError, TimeoutError) as e:
             logger.debug("http_transport_error", method=method, url=url, error=repr(e))
             raise CalmConnectionError(f"Network error on {method} {endpoint}: {e!r}") from e
@@ -321,7 +379,7 @@ class CalmClient:
             if status == 404:
                 raise CalmNotFoundError(message, status=status)
             if status == 429:
-                raise CalmRateLimitError(message, retry_after=retry_after)
+                raise CalmRateLimitError(message, retry_after=_retry_after(response_headers))
             raise CalmAPIError(message, status=status)
 
         try:

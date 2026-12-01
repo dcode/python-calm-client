@@ -37,6 +37,16 @@ This release breaks the constructor and `Credentials.refresh()`, so it should sh
 - `CalmAPIError.status`: the HTTP status, or `None` when no response arrived.
 - `CalmError` (the base class) and `DEFAULT_USER_AGENT` are exported from `calm_client`.
 - `CalmClient.session`: the aiohttp session in use.
+- `CONTRIBUTING.md` says what is out of scope: downloading or keeping audio, and getting
+    around a subscription, lock or regional restriction.
+
+### Security
+
+- A redirect to another origin no longer receives `x-session-token`, `x-device-id` or any
+    other `x-*` header. aiohttp already dropped `Authorization` and `Cookie` there, but
+    forwarded these. Thanks to [alston808](https://github.com/alston808): reviewing how
+    [#22](https://github.com/dcode/python-calm-client/pull/22) handled the token led us
+    to this.
 
 ## [0.4.1] — 2026-10-24
 
