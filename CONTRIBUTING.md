@@ -2,6 +2,19 @@
 
 Thanks for your interest! This guide covers local development setup.
 
+## Scope
+
+`calm-client` is for browsing Calm and playing its audio with your own account.
+It backs a Calm provider for [Music Assistant](https://www.music-assistant.io/),
+so it follows the spirit of that project's
+[usage policy](https://github.com/music-assistant/.github/blob/main/USAGE_POLICY.md).
+Pull requests that do any of the following will not be accepted:
+
+- download, export or archive audio to keep it
+- get around a subscription tier, lock or regional restriction
+
+If you're unsure whether an idea fits, please open an issue before writing code.
+
 ## Prerequisites
 
 - [Python 3.12+](https://www.python.org/downloads/)
