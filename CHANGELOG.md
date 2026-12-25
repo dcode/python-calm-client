@@ -6,8 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-This release breaks the constructor and `Credentials.refresh()`, so it should ship as
-0.5.0. It makes the changes the Music Assistant review of the Calm provider asked for.
+## [0.5.0] — 2026-12-25
+
+This release breaks the constructor and `Credentials.refresh()`. It makes the changes
+the Music Assistant review of the Calm provider asked for.
 
 ### Changed
 
